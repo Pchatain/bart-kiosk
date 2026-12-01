@@ -298,6 +298,15 @@ for (const vp of [
           const r = t.getBoundingClientRect();
           if (r.left < box.left - 1 || r.right > box.right + 1 || r.top < box.top - 1 || r.bottom > box.bottom + 1) out.push(`label "${t.textContent}" outside the map`);
         }
+        // Place names don't overlap each other or sit on a buoy (the compass "N" sits by its own circle).
+        const hit = (a, b) => a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
+        const names = [...map.querySelectorAll("text")].filter(t => t.textContent !== "N").map(t => ({ s: t.textContent, r: t.getBoundingClientRect() }));
+        const buoys = [...map.querySelectorAll("circle.buoy")].map(c => c.getBoundingClientRect());
+        names.forEach((a, i) => {
+          for (const b of names.slice(i + 1)) if (hit(a.r, b.r)) out.push(`labels overlap: "${a.s}" / "${b.s}"`);
+          if (buoys.some(b => hit(a.r, b))) out.push(`label "${a.s}" covers a buoy`);
+        });
+        if (buoys.length !== 2) out.push(`expected 2 buoys on each map, got ${buoys.length}`);
       }
       const doc = document.documentElement;
       if (doc.scrollWidth > innerWidth || doc.scrollHeight > innerHeight) out.push("page scrolls");
@@ -315,4 +324,19 @@ test("?still draws the arrows without moving them", async ({ page }) => {
   await page.waitForTimeout(400);
   expect(await positions()).toBe(before);
   expect(await page.evaluate(() => windFrame)).toBe(0);
+});
+
+test("buoys: the big turn and small turn are marked on all three maps, named on the first", async ({ page }) => {
+  await page.setViewportSize({ width: 960, height: 600 });
+  await openBoard(page, { time: AT["5:30 AM"], query: "?still" });
+  const maps = page.locator(".wind-map");
+  expect(await maps.count()).toBe(3);
+  for (const map of await maps.all()) expect(await map.locator("circle.buoy").count()).toBe(2);
+  expect(await maps.first().locator("text.buoy-label").allTextContents()).toEqual(["Big turn", "Small turn"]);
+  // Along the course: the big turn before the small turn, both between San Leandro Bay and the Pitt.
+  const xs = await maps.first().locator("circle.buoy").evaluateAll(cs => cs.map(c => Number(c.getAttribute("cx"))));
+  const marks = Object.fromEntries(ESTUARY_MAP.landmarks.map(l => [l.name, l.x]));
+  expect(xs[0]).toBeGreaterThan(marks["San Leandro Bay"]);
+  expect(xs[0]).toBeLessThan(xs[1]);
+  expect(xs[1]).toBeLessThan(marks["The Pitt"]);
 });

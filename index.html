@@ -1050,6 +1050,7 @@ function svg(tag, attrs, text) {
 const WIND_COLORS = [[0, [70, 200, 190]], [4, [95, 211, 166]], [7, [255, 224, 138]], [11, [255, 107, 107]]];   // mph: colour
 const MAP_PAD = 48;          // map units of room around the course, for the labels
 const COURSE_SPACING = 20;   // map units between points sampled along the course
+const LABEL_RANK = { ring: 0, home: 1, buoy: 2 };   // which names win when they'd overlap: course ends, boathouse, buoys, then places
 const ARROWS_PER_POINT = 1;  // moving arrows per course point
 const ARROW_SPEED = 2.2;     // map units per second for each mph of wind (the course is ~1100 units long)
 const ARROW_LIFE_S = [2.2, 3.4];   // seconds an arrow lives before it fades and respawns
@@ -1144,10 +1145,10 @@ function drawWindMap(host, map, w, withLabels) {
     if (m.marker === "buoy") {   // a turn buoy: orange, on every map
       markers.append(svg("circle", { class: "buoy", cx: m.x, cy: m.y, r: 5 * unit, fill: "#ff9f1c", stroke: "#0b1220", "stroke-width": 1.6 * unit }));
     }
-    if ((withLabels || m.marker === "buoy") && W >= 420 && m.label) {
+    if (withLabels && W >= 420 && m.label) {
       const color = m.marker === "home" ? "#4da3ff" : m.marker === "buoy" ? "#ffb54d" : "#c9d6ea";
       markers.append(svg("text", { x: m.x + m.label[0], y: m.y + m.label[1], "text-anchor": m.label[2], "font-size": m.marker === "buoy" ? font * 0.85 : font,
-        "stroke-width": font * 0.28, fill: color }, m.name));
+        "stroke-width": font * 0.28, fill: color, class: m.marker === "buoy" ? "buoy-label" : "", "data-rank": LABEL_RANK[m.marker] ?? 3 }, m.name));
     }
   }
   if (withLabels) {   // which way is north on the turned map
@@ -1164,6 +1165,15 @@ function drawWindMap(host, map, w, withLabels) {
   const top = svg("svg", { viewBox: `${vx} ${vy} ${vw} ${vh}`, "aria-hidden": "true", class: "wind-markers" });
   top.append(markers);
   host.replaceChildren(root, canvas, top);
+  // On cramped maps names can run into each other: place them in order of importance and
+  // leave out any that would overlap a name already placed or sit on a buoy (markers always stay).
+  const hits = (a, b) => a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
+  const buoyBoxes = [...top.querySelectorAll("circle.buoy")].map(c => c.getBoundingClientRect());
+  const placed = [];
+  for (const t of [...top.querySelectorAll("text[data-rank]")].sort((a, b) => a.dataset.rank - b.dataset.rank)) {
+    const box = t.getBoundingClientRect();
+    if (placed.some(o => hits(box, o)) || buoyBoxes.some(o => hits(box, o))) t.remove(); else placed.push(box);
+  }
   startWindArrows(host, canvas, field, { vx, vy, unit, W, H });
 }
 
