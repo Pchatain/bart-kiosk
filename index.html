@@ -305,9 +305,12 @@
   /* The tide during practice as a little curve, between faint lines at that tide's high and low:
      near the top line = near high tide, flat = slack, steep = tide running. */
   /* Takes the room the tile has left (up to 8vmin), so the text never gets squeezed. */
-  .tide-arc { flex: 1 1 0; min-height: 3vmin; max-height: 8vmin; position: relative; margin: 0.4vmin 0 0.6vmin; }
+  .tide-arc { flex: 1 1 0; min-height: 3vmin; max-height: 12vmin; position: relative; margin: 0.4vmin 0 0.6vmin; }
   .wx-tile > .wx-label, .wx-tile > .wx-value, .wx-tile > .wx-detail { flex-shrink: 0; }
   #tile-tide { flex-grow: 1.5; }   /* the tide tile gets extra height for its arc; the others have room to spare */
+  /* Sunrise is only as tall as its text, with a smaller time, to give the tide arc more room. */
+  #tile-sun { flex: 0 0 auto; padding-top: 0.6vmin; padding-bottom: 0.8vmin; }
+  #tile-sun .wx-value { font-size: 4.4vmin; }
   .tide-arc svg { position: absolute; inset: 0; width: 100%; height: 100%; display: block; overflow: visible; }
 
   /* ---- Wind: one row per hour, the course drawn left to right ---- */
