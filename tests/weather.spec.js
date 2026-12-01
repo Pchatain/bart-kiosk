@@ -10,7 +10,9 @@ const AT = {
   "noon": "2026-11-02T20:00:00Z"
 };
 // A tile's text as "label | value | detail", with plain spaces.
-const tile = async (page, id) => (await page.locator(`#tile-${id} > div`).allInnerTexts()).map(t => t.replace(/\s+/g, " ").trim()).filter(t => t).join(" | ");
+// Only what's showing: the tide tile hides its headline value when the chart (with the numbers) is drawn.
+const tile = (page, id) => page.evaluate(id => [...document.querySelectorAll(`#tile-${id} > div`)]
+  .filter(d => getComputedStyle(d).display !== "none").map(d => d.innerText.replace(/\s+/g, " ").trim()).filter(t => t).join(" | "), id);
 const screen = page => page.evaluate(() => document.body.classList.contains("show-weather") ? "weather" : "trains");
 
 test("schedule: weather from 5:00 to 7:00 AM, trains otherwise", async ({ page }) => {
@@ -66,47 +68,65 @@ test("one screen: the numbers and the wind maps show together", async ({ page })
 
 test("tide: heights at the start and end of practice, and the turn in between", async ({ page }) => {
   await openBoard(page, { time: AT["5:30 AM"], tides: noaaFixture(Date.parse("2026-11-02T15:44:00Z")) });   // low 7:44 AM
-  expect(await tile(page, "tide")).toBe("TIDE · 6:30–8:30 | 0.2 → −0.2 ft | Low −0.4 ft at 7:44 AM");
+  expect(await tile(page, "tide")).toBe("TIDE · 6:30–8:30 | 0.2 −0.2 ft | Low −0.4 ft at 7:44 AM");
   await openBoard(page, { time: AT["5:30 AM"], tides: noaaFixture(Date.parse("2026-11-02T08:47:00Z")) });   // high 6:59 AM
-  expect(await tile(page, "tide")).toBe("TIDE · 6:30–8:30 | 5.5 → 4.8 ft | High 5.6 ft at 6:59 AM");
+  expect(await tile(page, "tide")).toBe("TIDE · 6:30–8:30 | 5.5 4.8 ft | High 5.6 ft at 6:59 AM");
 });
 
-// Where the tide arc sits in its box: 0 = on the low line, 1 = on the high line, for the start and the end.
-const tideArc = page => page.evaluate(() => {
-  const host = document.getElementById("tide-arc"), [lo, hi] = host.dataset.range.split(" ").map(Number);
-  const circles = [...host.querySelectorAll("circle")].map(c => Number(c.getAttribute("cy")));
-  const lines = [...host.querySelectorAll("line")].map(l => Number(l.getAttribute("y1")));
-  const top = Math.min(...lines), bottom = Math.max(...lines), level = y => (bottom - y) / (bottom - top);
-  return { lo, hi, start: level(circles[0]), end: level(circles[1]), xs: [...host.querySelectorAll("circle")].map(c => Number(c.getAttribute("cx"))), width: host.clientWidth };
+// The tide chart's geometry: where the start/end dots and the turn sit (0 = bottom of the box, 1 = top),
+// and whether each number is beside its end of the curve and level with it.
+const tideChart = page => page.evaluate(() => {
+  const host = document.getElementById("tide-arc"), box = host.getBoundingClientRect();
+  const [a, b] = [...host.querySelectorAll(".tide-dot")].map(c => c.getBoundingClientRect());
+  const turn = host.querySelector(".tide-turn"), t = turn && turn.getBoundingClientRect();
+  const s = host.querySelector(".tide-start").getBoundingClientRect(), e = host.querySelector(".tide-end").getBoundingClientRect();
+  const level = r => 1 - ((r.top + r.bottom) / 2 - box.top) / box.height, mid = r => (r.top + r.bottom) / 2;
+  const inside = r => r.left >= box.left - 1 && r.right <= box.right + 1 && r.top >= box.top - 1 && r.bottom <= box.bottom + 1;
+  return {
+    start: level(a), end: level(b), turn: t ? level(t) : null,
+    numbers: [host.querySelector(".tide-start").textContent, host.querySelector(".tide-end").textContent],
+    startBesideLeft: s.right <= a.left + 1 && Math.abs(mid(s) - mid(a)) < 3,
+    endBesideRight: e.left >= b.right - 1 && Math.abs(mid(e) - mid(b)) < 3,
+    inside: [s, e, a, b].every(inside),
+    curveShare: (b.left - a.left) / box.width
+  };
 });
 
-test("tide arc: drawn from 6:30 to 8:30 between this tide's high and low", async ({ page }) => {
-  // High tide at 6:59, in the middle of practice: the arc stays at the top and nearly flat (slack).
+test("tide chart: the curve fills its box, with each height beside its end", async ({ page }) => {
+  // High tide at 6:59, mid-practice: a peak at the top, ending lower on the right.
   await openBoard(page, { time: AT["5:30 AM"], tides: noaaFixture(Date.parse("2026-11-02T08:47:00Z")) });
-  let arc = await tideArc(page);
-  expect([arc.lo, arc.hi]).toEqual([-0.4, 5.6]);
-  expect(arc.start).toBeGreaterThan(0.9);
-  expect(arc.end).toBeGreaterThan(0.85);
-  expect(arc.xs[0]).toBeLessThan(arc.width * 0.05);          // starts at the left edge (6:30)...
-  expect(arc.xs[1]).toBeGreaterThan(arc.width * 0.95);       // ...and ends at the right edge (8:30)
-  // Low tide at 7:44: at the bottom.
+  let c = await tideChart(page);
+  expect(c.numbers).toEqual(["5.5", "4.8 ft"]);
+  expect(c.startBesideLeft && c.endBesideRight && c.inside).toBe(true);
+  expect(c.turn).toBeGreaterThan(0.75);        // the high is near the top of the box...
+  expect(c.end).toBeLessThan(0.25);            // ...and the end near the bottom: it fills the box
+  expect(c.curveShare).toBeGreaterThan(0.35);  // the numbers don't squeeze the curve
+  // Low at 7:44: a dip to the bottom of the box.
   await openBoard(page, { time: AT["5:30 AM"], tides: noaaFixture(Date.parse("2026-11-02T15:44:00Z")) });
-  arc = await tideArc(page);
-  expect(arc.start).toBeLessThan(0.15);
-  expect(arc.end).toBeLessThan(0.15);
-  // Low at 4 AM, high at 10:12: the middle of a rising tide, so a steep climb.
+  c = await tideChart(page);
+  expect(c.numbers).toEqual(["0.2", "−0.2 ft"]);
+  expect(c.turn).toBeLessThan(0.25);
+  expect(c.start).toBeGreaterThan(0.75);
+  expect(c.startBesideLeft && c.endBesideRight && c.inside).toBe(true);
+  // Rising mid-tide: bottom left to top right, no turn.
   await openBoard(page, { time: AT["5:30 AM"], tides: noaaFixture(Date.parse("2026-11-02T12:00:00Z")) });
-  arc = await tideArc(page);
-  expect(arc.end - arc.start).toBeGreaterThan(0.4);
-  expect(await page.locator("#tide-arc path.tide-curve").count()).toBe(1);
-  // No tides: no arc.
+  c = await tideChart(page);
+  expect(c.start).toBeLessThan(0.25);
+  expect(c.end).toBeGreaterThan(0.75);
+  expect(c.turn).toBeNull();
+  // A tiny change (under 0.4 ft) isn't stretched into a cliff.
+  await openBoard(page, { time: AT["5:30 AM"], tides: noaaFixture(Date.parse("2026-11-02T12:00:00Z"), { lowFt: 2.0, highFt: 2.2 }) });
+  c = await tideChart(page);
+  expect(c.end - c.start).toBeLessThan(0.5);
+  // No tides: no chart, and the tile says so.
   await openBoard(page, { time: AT["5:30 AM"], tides: 500 });
   expect(await page.locator("#tide-arc svg").count()).toBe(0);
+  expect(await tile(page, "tide")).toBe("TIDE · 6:30–8:30 | – | Unavailable — retrying");
 });
 
 test("tide: rising all practice; after practice it shows tomorrow", async ({ page }) => {
   await openBoard(page, { time: AT["5:30 AM"], tides: noaaFixture(Date.parse("2026-11-02T12:00:00Z")) });   // low 4 AM, high ~10:12 AM
-  expect(await tile(page, "tide")).toBe("TIDE · 6:30–8:30 | 1.7 → 4.5 ft | Rising · high 10:12 AM");
+  expect(await tile(page, "tide")).toBe("TIDE · 6:30–8:30 | 1.7 4.5 ft | Rising · high 10:12 AM");
   await openBoard(page, { time: "2026-11-02T17:00:00Z", query: "?screen=weather", tides: noaaFixture(Date.parse("2026-11-02T12:00:00Z")) });   // 9 AM
   expect(await tile(page, "tide")).toMatch(/^TIDE TOMORROW · 6:30–8:30 \| /);
   expect(await tile(page, "sun")).toMatch(/^SUNRISE TOMORROW \| /);
@@ -339,4 +359,33 @@ test("buoys: the big turn and small turn are marked on all three maps, named on 
   expect(xs[0]).toBeGreaterThan(marks["San Leandro Bay"]);
   expect(xs[0]).toBeLessThan(xs[1]);
   expect(xs[1]).toBeLessThan(marks["The Pitt"]);
+});
+
+test("wind: windy arrows move much faster than calm ones, and start upwind of their spot", async ({ page }) => {
+  const fiveAm = Date.parse("2026-11-02T13:00:00Z");
+  await openBoard(page, { time: AT["5:30 AM"], query: "?screen=wind", weather: woofFixture(fiveAm, () => 0, morningWind) });   // 6:30: 4-8 mph
+  const r = await page.locator(".wind-map").first().evaluate(async map => {
+    const arrows = map._windArrows.arrows, before = arrows.map(a => ({ x: a.x, y: a.y, spawns: a.spawns }));
+    await new Promise(res => setTimeout(res, 500));
+    const speeds = arrows.map((a, i) => a.spawns === before[i].spawns ? { mph: a.mph, perSec: Math.hypot(a.x - before[i].x, a.y - before[i].y) / 0.5 } : null).filter(Boolean);
+    // Freshly spawned arrows start upwind of their course spot by half the distance they'll travel.
+    const fresh = arrows.map(a => map._windArrows.spawn({ slot: a.slot }));
+    const upwind = fresh.map(a => {
+      const back = [a.spot[0] - a.x, a.spot[1] - a.y], trip = arrowSpeed(a.mph) * a.life;
+      const along = (back[0] * a.v[0] + back[1] * a.v[1]) / (a.mph || 1);   // how far upwind, along the wind
+      return { ratio: along / (trip / 2), sideways: Math.abs(back[0] * a.v[1] - back[1] * a.v[0]) / (a.mph || 1) };
+    });
+    return { speeds, upwind };
+  });
+  for (const u of r.upwind) {
+    expect(u.ratio).toBeGreaterThan(0.99);
+    expect(u.ratio).toBeLessThan(1.01);
+    expect(u.sideways).toBeLessThan(0.01);
+  }
+  const calm = r.speeds.filter(s => s.mph < 5), windy = r.speeds.filter(s => s.mph > 7);
+  expect(calm.length).toBeGreaterThan(3);
+  expect(windy.length).toBeGreaterThan(3);
+  const avg = list => list.reduce((t, s) => t + s.perSec / s.mph, 0) / list.length;   // map units per second, per mph
+  expect(avg(windy) / avg(calm)).toBeGreaterThan(1.4);   // more than proportional: windy stretches race
+  expect(await page.evaluate(() => [arrowSpeed(2), arrowSpeed(9)])).toEqual([2, 24.75]);
 });

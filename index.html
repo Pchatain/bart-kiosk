@@ -302,16 +302,18 @@
   .wx-detail { font-size: 2.25vmin; color: var(--muted); }
   .wx-detail.problem, .wx-message.problem { color: #ff8a80; }
   .wx-message { font-size: 3vmin; color: var(--muted); }
-  /* The tide during practice as a little curve, between faint lines at that tide's high and low:
-     near the top line = near high tide, flat = slack, steep = tide running. */
-  /* Takes the room the tile has left (up to 8vmin), so the text never gets squeezed. */
-  .tide-arc { flex: 1 1 0; min-height: 3vmin; max-height: 12vmin; position: relative; margin: 0.4vmin 0 0.6vmin; }
+  /* The tide during practice: a curve that fills its box, with the height at 6:30 beside its
+     left end and the height at 8:30 beside its right end. It takes the room the tile has left. */
+  .tide-arc { flex: 1 1 0; min-height: 6vmin; position: relative; margin: 0.3vmin 0 0.4vmin; }
+  #tile-tide.has-chart > .wx-value { display: none; }   /* the numbers are in the chart */
   .wx-tile > .wx-label, .wx-tile > .wx-value, .wx-tile > .wx-detail { flex-shrink: 0; }
   #tile-tide { flex-grow: 1.5; }   /* the tide tile gets extra height for its arc; the others have room to spare */
   /* Sunrise is only as tall as its text, with a smaller time, to give the tide arc more room. */
   #tile-sun { flex: 0 0 auto; padding-top: 0.6vmin; padding-bottom: 0.8vmin; }
   #tile-sun .wx-value { font-size: 4.4vmin; }
   .tide-arc svg { position: absolute; inset: 0; width: 100%; height: 100%; display: block; overflow: visible; }
+  .tide-arc text { font-weight: 800; fill: var(--text); font-variant-numeric: tabular-nums; }
+  .tide-arc text tspan { font-weight: 400; fill: var(--muted); }
 
   /* ---- Wind: one row per hour, the course drawn left to right ---- */
   #wind {
@@ -1001,35 +1003,52 @@ function renderWeather(now) {
   renderWind(now);
 }
 
-// The tide from the start to the end of practice, drawn to scale between this
-// tide's high and low (the highs and lows within 7 hours of practice).
-const TIDE_ARC_AROUND_MS = 7 * 3600 * 1000;
+// The tide from the start to the end of practice as a curve that fills its box (so even a
+// small change shows its shape), with the height at the start beside the left end of the
+// curve and the height at the end beside the right end. A high or low in between is marked.
+const TIDE_MIN_SPAN_FT = 0.4;   // a smaller change than this isn't stretched to fill the box
+const TIDE_TEXT_SHARE = 0.5;    // the two numbers take at most this share of the width
 function drawTideArc(tides, start, end) {
-  const host = document.getElementById("tide-arc");
+  const host = document.getElementById("tide-arc"), tile = document.getElementById("tile-tide");
   const W = host.clientWidth, H = host.clientHeight;
-  host.dataset.range = "";
-  if (!tides || !W || !H) { host.replaceChildren(); return; }
-  const points = [{ time: start, ft: tideAt(tides.curve, start) }, ...tides.curve.filter(p => p.time > start && p.time < end), { time: end, ft: tideAt(tides.curve, end) }];
-  if (points.some(p => p.ft === null)) { host.replaceChildren(); return; }
-  const near = tides.events.filter(e => e.time > start - TIDE_ARC_AROUND_MS && e.time < end + TIDE_ARC_AROUND_MS).map(e => e.ft);
-  const heights = [...near, ...points.map(p => p.ft)];
-  const hi = Math.max(...heights), lo = Math.min(...heights), span = Math.max(hi - lo, 0.5);
-  host.dataset.range = `${lo.toFixed(1)} ${hi.toFixed(1)}`;   // for tests
-  const vmin = Math.min(innerWidth, innerHeight) / 100, r = 0.7 * vmin, line = 0.5 * vmin;
-  const x = t => r + (t - start) / (end - start) * (W - 2 * r);
-  const y = ft => r + (hi - ft) / span * (H - 2 * r);
-  const f = n => n.toFixed(1);
+  const points = tides ? [{ time: start, ft: tideAt(tides.curve, start) }, ...tides.curve.filter(p => p.time > start && p.time < end), { time: end, ft: tideAt(tides.curve, end) }] : [];
+  const ok = tides && W && H && !points.some(p => p.ft === null);
+  tile.classList.toggle("has-chart", !!ok);
+  if (!ok) { host.replaceChildren(); host.removeAttribute("aria-label"); return; }
+  const heights = points.map(p => p.ft), mid = (Math.max(...heights) + Math.min(...heights)) / 2;
+  const span = Math.max(Math.max(...heights) - Math.min(...heights), TIDE_MIN_SPAN_FT), hi = mid + span / 2;
+  const vmin = Math.min(innerWidth, innerHeight) / 100, f = n => n.toFixed(1);
+  let font = Math.min(H * 0.38, 5.6 * vmin);
+  const r = 0.8 * vmin, gap = 0.6 * vmin;
   const root = svg("svg", { viewBox: `0 0 ${W} ${H}`, "aria-hidden": "true" });
-  for (const ft of [hi, lo]) {
-    root.append(svg("line", { x1: 0, x2: W, y1: f(y(ft)), y2: f(y(ft)), stroke: "rgba(141,162,192,0.45)", "stroke-width": Math.max(1, 0.18 * vmin), "stroke-dasharray": `${f(0.6 * vmin)} ${f(0.6 * vmin)}` }));
-  }
-  root.append(svg("path", { class: "tide-curve", d: points.map((p, i) => (i ? "L" : "M") + f(x(p.time)) + "," + f(y(p.ft))).join(""),
-    fill: "none", stroke: "#4da3ff", "stroke-width": line, "stroke-linecap": "round", "stroke-linejoin": "round" }));
-  const a = points[0], b = points[points.length - 1];
-  root.append(svg("circle", { cx: f(x(a.time)), cy: f(y(a.ft)), r, fill: "#141e33", stroke: "#4da3ff", "stroke-width": 0.35 * vmin }),
-    svg("circle", { cx: f(x(b.time)), cy: f(y(b.ft)), r, fill: "#4da3ff" }));
-  host.setAttribute("aria-label", `Tide from ${feet(a.ft)} to ${feet(b.ft)} feet during practice, between a low of ${feet(lo)} and a high of ${feet(hi)}`);
   host.replaceChildren(root);
+  // The two numbers first, so their widths are known when placing the curve between them.
+  const a = points[0], b = points[points.length - 1];
+  const startText = svg("text", { class: "tide-start", "font-size": f(font), "text-anchor": "end", "dominant-baseline": "central" }, feet(a.ft));
+  const endText = svg("text", { class: "tide-end", "font-size": f(font), "text-anchor": "start", "dominant-baseline": "central" }, feet(b.ft));
+  endText.append(svg("tspan", { "font-size": f(font * 0.4) }, " ft"));
+  root.append(startText, endText);
+  // Shrink the numbers if needed so together they take at most TIDE_TEXT_SHARE of the width:
+  // the curve always gets the rest, so its slope isn't squeezed.
+  const sizeTo = size => { for (const t of [startText, endText]) t.setAttribute("font-size", f(size)); endText.lastChild.setAttribute("font-size", f(size * 0.4)); };
+  sizeTo(font);
+  const fit = TIDE_TEXT_SHARE * W / (startText.getComputedTextLength() + endText.getComputedTextLength() + 2 * gap);
+  if (fit < 1) { font *= fit; sizeTo(font); }
+  const wStart = startText.getComputedTextLength(), wEnd = endText.getComputedTextLength();
+  const x0 = wStart + gap + r, x1 = Math.max(x0 + 4 * r, W - wEnd - gap - r);
+  const top = Math.max(r, font * 0.62), bottom = H - top;   // room for the numbers at the very top or bottom
+  const x = t => x0 + (t - start) / (end - start) * (x1 - x0);
+  const y = ft => top + (hi - ft) / span * (bottom - top);
+  startText.setAttribute("x", f(x0 - r - gap)); startText.setAttribute("y", f(y(a.ft)));
+  endText.setAttribute("x", f(x1 + r + gap)); endText.setAttribute("y", f(y(b.ft)));
+  root.append(svg("path", { class: "tide-curve", d: points.map((p, i) => (i ? "L" : "M") + f(x(p.time)) + "," + f(y(p.ft))).join(""),
+    fill: "none", stroke: "#4da3ff", "stroke-width": 0.55 * vmin, "stroke-linecap": "round", "stroke-linejoin": "round" }));
+  const turn = tides.events.find(e => e.time > start && e.time < end);
+  if (turn) root.append(svg("circle", { class: "tide-turn", cx: f(x(turn.time)), cy: f(y(tideAt(tides.curve, turn.time))), r: f(r * 0.7), fill: "#f2f6ff" }));
+  root.append(svg("circle", { class: "tide-dot", cx: f(x(a.time)), cy: f(y(a.ft)), r: f(r), fill: "#141e33", stroke: "#4da3ff", "stroke-width": 0.35 * vmin }),
+    svg("circle", { class: "tide-dot", cx: f(x(b.time)), cy: f(y(b.ft)), r: f(r), fill: "#4da3ff" }));
+  host.setAttribute("aria-label", `Tide ${feet(a.ft)} feet at the start of practice, ${feet(b.ft)} feet at the end` +
+    (turn ? `, ${turn.type} at ${shortTime(turn.time)}` : ""));
 }
 new ResizeObserver(() => { if (state.shownScreen === "weather") render(); }).observe(document.getElementById("tide-arc"));
 
@@ -1052,7 +1071,10 @@ const MAP_PAD = 48;          // map units of room around the course, for the lab
 const COURSE_SPACING = 20;   // map units between points sampled along the course
 const LABEL_RANK = { ring: 0, home: 1, buoy: 2 };   // which names win when they'd overlap: course ends, boathouse, buoys, then places
 const ARROWS_PER_POINT = 1;  // moving arrows per course point
-const ARROW_SPEED = 2.2;     // map units per second for each mph of wind (the course is ~1100 units long)
+// How fast an arrow drifts, in map units per second (the course is ~1100 units long). Grows
+// faster than the wind does, so windy stretches visibly race and calm ones barely creep:
+// 2 mph -> 2, 5 mph -> 9, 9 mph -> 25, 12 mph -> 42.
+const arrowSpeed = mph => 0.5 * mph + 0.25 * mph * mph;
 const ARROW_LIFE_S = [2.2, 3.4];   // seconds an arrow lives before it fades and respawns
 const ARROW_JITTER = 9;      // map units an arrow may start to either side of the course line
 const ARROW_FPS = 30;        // enough for slow drift, and kinder to the tablet than 60
@@ -1196,12 +1218,16 @@ function startWindArrows(host, canvas, field, view) {
     const a = course[i], b = course[i + 1], mix = (p, q) => p + (q - p) * f;
     const v = [mix(a.v[0], b.v[0]), mix(a.v[1], b.v[1])];
     const dx = b.x - a.x, dy = b.y - a.y, len = Math.hypot(dx, dy) || 1, side = (Math.random() * 2 - 1) * ARROW_JITTER;
-    arrow.x = mix(a.x, b.x) - dy / len * side;
-    arrow.y = mix(a.y, b.y) + dx / len * side;
     arrow.v = v;
     arrow.mph = Math.hypot(v[0], v[1]);
     arrow.color = windColor(Math.round(arrow.mph));
     arrow.life = ARROW_LIFE_S[0] + Math.random() * (ARROW_LIFE_S[1] - ARROW_LIFE_S[0]);
+    // Start upwind of the spot, by half the distance it will travel, so it passes over
+    // the spot half-way through its life and drifts further before it respawns.
+    const back = arrowSpeed(arrow.mph) * arrow.life / 2 / (arrow.mph || 1);
+    arrow.spot = [mix(a.x, b.x) - dy / len * side, mix(a.y, b.y) + dx / len * side];   // the course spot it represents
+    arrow.x = arrow.spot[0] - v[0] * back;
+    arrow.y = arrow.spot[1] - v[1] * back;
     arrow.age = 0;
     arrow.spawns = (arrow.spawns || 0) + 1;
     return arrow;
@@ -1233,8 +1259,9 @@ function drawWindArrows(anim, dt) {
   for (const a of arrows) {
     a.age += dt;
     if (a.age >= a.life) spawn(a);
-    a.x += a.v[0] * ARROW_SPEED * dt;
-    a.y += a.v[1] * ARROW_SPEED * dt;
+    const step = arrowSpeed(a.mph) * dt / (a.mph || 1);
+    a.x += a.v[0] * step;
+    a.y += a.v[1] * step;
     // Fade in over the first 15% of its life, out over the last 30%.
     const t = a.age / a.life;
     ctx.globalAlpha = Math.max(0, Math.min(1, t / 0.15, (1 - t) / 0.3));
