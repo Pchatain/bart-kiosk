@@ -10,7 +10,7 @@ const AT = {
   "noon": "2026-11-02T20:00:00Z"
 };
 // A tile's text as "label | value | detail", with plain spaces.
-const tile = async (page, id) => (await page.locator(`#tile-${id} > div`).allInnerTexts()).map(t => t.replace(/\s+/g, " ").trim()).join(" | ");
+const tile = async (page, id) => (await page.locator(`#tile-${id} > div`).allInnerTexts()).map(t => t.replace(/\s+/g, " ").trim()).filter(t => t).join(" | ");
 const screen = page => page.evaluate(() => document.body.classList.contains("show-weather") ? "weather" : "trains");
 
 test("schedule: weather from 5:00 to 7:00 AM, trains otherwise", async ({ page }) => {
@@ -27,7 +27,7 @@ test("schedule: weather from 5:00 to 7:00 AM, trains otherwise", async ({ page }
 
 test("tap the icon at noon: weather for 5 minutes, then back to trains", async ({ page }) => {
   await page.clock.install({ time: new Date(AT.noon) });
-  await openBoard(page, { time: null });
+  await openBoard(page, { time: null, query: "?still" });   // still: fast-forwarding minutes of animation is slow
   expect(await screen(page)).toBe("trains");
   await page.click("#screen-toggle");
   expect(await screen(page)).toBe("weather");
@@ -55,7 +55,7 @@ test("one screen: the numbers and the wind maps show together", async ({ page })
   expect(await page.locator(".wx-tile").count()).toBe(4);
   for (const t of await page.locator(".wx-tile").all()) expect(await t.isVisible()).toBe(true);
   expect(await page.locator(".wind-row").count()).toBe(3);
-  expect(await page.locator(".wind-row svg").first().isVisible()).toBe(true);
+  expect(await page.locator(".wind-map canvas").first().isVisible()).toBe(true);
   // It stays put: no second page to switch to, by waiting or by tapping.
   await page.click("#wx-strip");
   await page.click("#wind");
@@ -69,6 +69,39 @@ test("tide: heights at the start and end of practice, and the turn in between", 
   expect(await tile(page, "tide")).toBe("TIDE · 6:30–8:30 | 0.2 → −0.2 ft | Low −0.4 ft at 7:44 AM");
   await openBoard(page, { time: AT["5:30 AM"], tides: noaaFixture(Date.parse("2026-11-02T08:47:00Z")) });   // high 6:59 AM
   expect(await tile(page, "tide")).toBe("TIDE · 6:30–8:30 | 5.5 → 4.8 ft | High 5.6 ft at 6:59 AM");
+});
+
+// Where the tide arc sits in its box: 0 = on the low line, 1 = on the high line, for the start and the end.
+const tideArc = page => page.evaluate(() => {
+  const host = document.getElementById("tide-arc"), [lo, hi] = host.dataset.range.split(" ").map(Number);
+  const circles = [...host.querySelectorAll("circle")].map(c => Number(c.getAttribute("cy")));
+  const lines = [...host.querySelectorAll("line")].map(l => Number(l.getAttribute("y1")));
+  const top = Math.min(...lines), bottom = Math.max(...lines), level = y => (bottom - y) / (bottom - top);
+  return { lo, hi, start: level(circles[0]), end: level(circles[1]), xs: [...host.querySelectorAll("circle")].map(c => Number(c.getAttribute("cx"))), width: host.clientWidth };
+});
+
+test("tide arc: drawn from 6:30 to 8:30 between this tide's high and low", async ({ page }) => {
+  // High tide at 6:59, in the middle of practice: the arc stays at the top and nearly flat (slack).
+  await openBoard(page, { time: AT["5:30 AM"], tides: noaaFixture(Date.parse("2026-11-02T08:47:00Z")) });
+  let arc = await tideArc(page);
+  expect([arc.lo, arc.hi]).toEqual([-0.4, 5.6]);
+  expect(arc.start).toBeGreaterThan(0.9);
+  expect(arc.end).toBeGreaterThan(0.85);
+  expect(arc.xs[0]).toBeLessThan(arc.width * 0.05);          // starts at the left edge (6:30)...
+  expect(arc.xs[1]).toBeGreaterThan(arc.width * 0.95);       // ...and ends at the right edge (8:30)
+  // Low tide at 7:44: at the bottom.
+  await openBoard(page, { time: AT["5:30 AM"], tides: noaaFixture(Date.parse("2026-11-02T15:44:00Z")) });
+  arc = await tideArc(page);
+  expect(arc.start).toBeLessThan(0.15);
+  expect(arc.end).toBeLessThan(0.15);
+  // Low at 4 AM, high at 10:12: the middle of a rising tide, so a steep climb.
+  await openBoard(page, { time: AT["5:30 AM"], tides: noaaFixture(Date.parse("2026-11-02T12:00:00Z")) });
+  arc = await tideArc(page);
+  expect(arc.end - arc.start).toBeGreaterThan(0.4);
+  expect(await page.locator("#tide-arc path.tide-curve").count()).toBe(1);
+  // No tides: no arc.
+  await openBoard(page, { time: AT["5:30 AM"], tides: 500 });
+  expect(await page.locator("#tide-arc svg").count()).toBe(0);
 });
 
 test("tide: rising all practice; after practice it shows tomorrow", async ({ page }) => {
@@ -132,19 +165,19 @@ test("tide service down: says so, keeps the rest", async ({ page }) => {
   await openBoard(page, { time: AT["5:30 AM"], tides: 500 });
   expect(await tile(page, "tide")).toBe("TIDE · 6:30–8:30 | – | Unavailable — retrying");
   expect(await tile(page, "rain")).toContain("Dry all day");
-  expect(await page.locator(".wind-row svg").count()).toBe(3);
+  expect(await page.locator(".wind-map canvas").count()).toBe(3);
 });
 
 test("forecast stops updating: keeps the last one and says when it's from", async ({ page }) => {
   await page.clock.install({ time: new Date(AT["5:30 AM"]) });
   let wx = woofFixture(Date.parse("2026-11-02T13:00:00Z"));
-  await openBoard(page, { time: null, weather: wx });
+  await openBoard(page, { time: null, weather: wx, query: "?still" });
   await page.unroute("https://raw.githubusercontent.com/**");
   await page.route("https://raw.githubusercontent.com/**", route => route.fulfill({ status: 500, body: "down" }));
   await page.clock.runFor(15 * 60 * 1000 + 1000);
   expect((await page.textContent("#status")).replace(/\s/g, " ")).toBe("Weather from 5:30 AM — retrying");
   expect(await tile(page, "now")).toBe("NOW | 54°F | Wind 8 mph W");
-  expect(await page.locator(".wind-row svg").count()).toBe(3);
+  expect(await page.locator(".wind-map canvas").count()).toBe(3);
 });
 
 // ---- Wind maps ----
@@ -155,15 +188,19 @@ const morningWind = (i, hour) => {
   return hour <= 7 ? { mph: 8 - 4 * Math.min(Math.max(along, 0), 1), from: 90 } : hour === 8 ? { mph: 3, from: 45 } : { mph: 1.4, from: 0 };
 };
 
-test("wind: a row each for 7, 8 and 9 AM with the range along the course", async ({ page }) => {
+test("wind: a row each for 6:30, 7:30 and 8:30, blended from the hourly forecast", async ({ page }) => {
   const fiveAm = Date.parse("2026-11-02T13:00:00Z");
   await openBoard(page, { time: AT["5:30 AM"], query: "?screen=wind", weather: woofFixture(fiveAm, () => 0, morningWind) });
   expect(await page.isVisible("#wind")).toBe(true);
-  expect(await windRows(page)).toEqual(["7 AM 4–8 mph from E · gusts 11", "8 AM 3 mph from NE · gusts 6", "9 AM 1 mph from N · gusts 4"]);
-  // Each row has a map with the water, streaks on the water and along the course, and both ends marked.
+  // 6:30: 6 and 7 AM are the same (4-8 mph from E). 7:30: half 7 AM (4-8 from E), half 8 AM (3 from NE),
+  // blended as vectors: 3.2-5.2 mph from about 78 degrees (E). 8:30: half 8 AM, half 9 AM (1.4 from N):
+  // 2.1 mph from about 31 degrees (NE). Gusts blend too: (11 + 6) / 2 = 8.5 -> 9, (6 + 4) / 2 = 5.
+  expect(await windRows(page)).toEqual(["6:30 AM 4–8 mph from E · gusts 11", "7:30 AM 3–5 mph from E · gusts 9", "8:30 AM 2 mph from NE · gusts 5"]);
+  // Each row has a map with the water, moving arrows along the waterway, and both ends marked.
   for (const row of await page.locator(".wind-row").all()) {
-    expect(await row.locator("svg > path[fill-rule]").count()).toBe(1);
-    expect(await row.locator("svg g path").count()).toBeGreaterThan(2);
+    expect(await row.locator(".wind-map > svg > path[fill-rule]").count()).toBe(1);
+    expect(await row.locator(".wind-map canvas").count()).toBe(1);
+    expect(await row.locator(".wind-map").evaluate(m => m._windArrows.arrows.length)).toBeGreaterThan(40);
     expect(await row.locator("svg circle").count()).toBeGreaterThanOrEqual(3);
   }
   const labels = await page.locator(".wind-row").first().locator("svg text").allTextContents();
@@ -171,25 +208,48 @@ test("wind: a row each for 7, 8 and 9 AM with the range along the course", async
   expect(await page.textContent("#footer-note")).toContain("Forecast by WOOF, Recast");
 });
 
-test("wind: streaks point the way the wind blows on the turned map", async ({ page }) => {
+test("wind: arrows drift the way the wind blows on the turned map, then respawn", async ({ page }) => {
   const fiveAm = Date.parse("2026-11-02T13:00:00Z");
   // Wind from the north-west blows towards the south-east: left to right on the turned map.
   await openBoard(page, { time: AT["5:30 AM"], query: "?screen=wind", weather: woofFixture(fiveAm, () => 0, () => ({ mph: 6, from: 270 - ESTUARY_MAP.northDeg })) });
-  const d = await page.locator(".wind-row").first().locator("svg g").last().locator("path").first().getAttribute("d");
-  const [, x1, y1, x2, y2] = d.match(/^M([-\d.]+),([-\d.]+)L([-\d.]+),([-\d.]+)/).map(Number);
-  expect(x2 - x1).toBeGreaterThan(20);
-  expect(Math.abs(y2 - y1)).toBeLessThan(1);
+  const motion = await page.locator(".wind-map").first().evaluate(async map => {
+    const arrows = map._windArrows.arrows;
+    const before = arrows.map(a => ({ x: a.x, y: a.y, spawns: a.spawns }));
+    await new Promise(r => setTimeout(r, 600));
+    const kept = arrows.map((a, i) => ({ dx: a.x - before[i].x, dy: a.y - before[i].y, respawned: a.spawns !== before[i].spawns }));
+    await new Promise(r => setTimeout(r, 3600));   // longer than any arrow lives (3.4 s)
+    return { kept: kept.filter(k => !k.respawned), respawned: arrows.filter((a, i) => a.spawns > before[i].spawns).length, total: arrows.length };
+  });
+  expect(motion.kept.length).toBeGreaterThan(10);
+  for (const k of motion.kept) {
+    expect(k.dx).toBeGreaterThan(2);                       // moving right...
+    expect(Math.abs(k.dy)).toBeLessThan(Math.abs(k.dx) / 10);   // ...and level
+  }
+  expect(motion.respawned).toBe(motion.total);   // every arrow has faded out and started again
+});
+
+test("wind: the arrows only move while the weather screen shows", async ({ page }) => {
+  await openBoard(page, { time: AT["5:30 AM"] });   // weather by the schedule
+  const moving = () => page.evaluate(() => windFrame !== 0);
+  expect(await moving()).toBe(true);
+  await page.click("#screen-toggle");   // trains
+  await page.waitForTimeout(200);
+  expect(await moving()).toBe(false);
+  await page.click("#screen-toggle");   // back to weather
+  await page.waitForTimeout(200);
+  expect(await moving()).toBe(true);
 });
 
 test("wind: tomorrow's rows after practice; hours the forecast lacks say so", async ({ page }) => {
   const fiveAm = Date.parse("2026-11-02T13:00:00Z");
   const wx = woofFixture(fiveAm, () => 0, morningWind);
   await openBoard(page, { time: "2026-11-02T17:00:00Z", query: "?screen=wind", weather: wx });   // 9 AM
-  expect((await windRows(page))[0]).toBe("7 AM tomorrow 4–8 mph from E · gusts 11");
-  const partial = { ...wx, wind: wx.wind.filter(w => new Date(w.time * 1000).getUTCHours() !== 16) };   // no 8 AM
+  expect((await windRows(page))[0]).toBe("6:30 AM tomorrow 4–8 mph from E · gusts 11");
+  expect(await page.locator(".wind-hour small").first().evaluate(e => getComputedStyle(e).display)).toBe("block");   // own line
+  const partial = { ...wx, wind: wx.wind.filter(w => new Date(w.time * 1000).getUTCHours() !== 16) };   // no 8 AM: 7:30 and 8:30 can't be blended
   await openBoard(page, { time: AT["5:30 AM"], query: "?screen=wind", weather: partial });
-  expect((await windRows(page))[1]).toBe("8 AM No forecast yet");
-  expect(await page.locator(".wind-row svg").count()).toBe(2);
+  expect(await windRows(page)).toEqual(["6:30 AM 4–8 mph from E · gusts 11", "7:30 AM No forecast yet", "8:30 AM No forecast yet"]);
+  expect(await page.locator(".wind-map canvas").count()).toBe(1);
 });
 
 test("wind: forecast unavailable", async ({ page }) => {
@@ -247,3 +307,12 @@ for (const vp of [
     await page.close();
   });
 }
+
+test("?still draws the arrows without moving them", async ({ page }) => {
+  await openBoard(page, { time: AT["5:30 AM"], query: "?still" });
+  const positions = () => page.locator(".wind-map").first().evaluate(m => m._windArrows.arrows.map(a => a.x + "," + a.y).join(" "));
+  const before = await positions();
+  await page.waitForTimeout(400);
+  expect(await positions()).toBe(before);
+  expect(await page.evaluate(() => windFrame)).toBe(0);
+});
