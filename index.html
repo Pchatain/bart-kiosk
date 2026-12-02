@@ -345,6 +345,9 @@
   .wind-speed { font-size: 5.4vmin; font-weight: 800; line-height: 1.15; font-variant-numeric: tabular-nums; }
   .wind-speed small { font-size: 2.6vmin; font-weight: 400; color: var(--muted); }
   .wind-detail { font-size: 2.5vmin; color: var(--muted); }
+  /* The replay row's progress, 6:30 on the left to 9:00 on the right. */
+  .replay-bar { height: 0.7vmin; margin-top: 0.8vmin; border-radius: 0.35vmin; background: rgba(141,162,192,0.25); overflow: hidden; }
+  .replay-bar i { display: block; height: 100%; width: 0; background: var(--accent); }
   .wind-map { flex: 1; min-width: 0; min-height: 0; position: relative; background: #101a2e; }
   .wind-map svg, .wind-map canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
   .wind-map text { font-weight: 700; paint-order: stroke; stroke: #101a2e; stroke-linejoin: round; }
@@ -462,9 +465,12 @@ const LOCATION = { lat: 37.78, lon: -122.24 };               // Oakland Estuary 
 const WEATHER_HOURS = { from: 5 * 60, until: 7 * 60 };       // show weather 5:00-7:00 AM, every day
 const PRACTICE_HOURS = { from: 6 * 60 + 30, until: 8 * 60 + 30 };
 const MANUAL_SWITCH_MS = 5 * 60 * 1000;                      // a tap on the icon lasts this long
-// Times with a wind map: the start, middle and end of practice. The forecast is
-// hourly (5-10 AM), so half-hours are blended from the hours either side.
-const WIND_ROW_TIMES = [6 * 60 + 30, 7 * 60 + 30, 8 * 60 + 30];
+// The wind maps: 7 AM and 8 AM, then a replay that plays the wind from 6:30 to 9:00.
+// The forecast is hourly (5-10 AM); times in between are blended from the hours either side.
+const WIND_ROWS = [{ at: 7 * 60 }, { at: 8 * 60 }, { from: 6 * 60 + 30, to: 9 * 60 }];
+const REPLAY_SECONDS = 15;       // 6:30 -> 9:00 in 15 s: about 10 forecast minutes a second
+const REPLAY_HOLD_SECONDS = 2;   // pause on 9:00 before starting over
+const REPLAY_UPDATE_S = 0.1;     // how often the replay recomputes the wind
 const WEATHER_EVERY_MS = 15 * 60 * 1000;
 const TIDES_EVERY_MS = 3 * 60 * 60 * 1000;
 const RAIN_MIN_IN = 0.01;                                     // an hour with at least this much counts as rain
@@ -1066,7 +1072,10 @@ function svg(tag, attrs, text) {
 // The map (data/estuary-map.json) is turned so the course runs left to right,
 // Jack London to the Pitt. Buoys (marker "buoy") are drawn on every map.
 // =============================================================================
-const WIND_COLORS = [[0, [70, 200, 190]], [4, [95, 211, 166]], [7, [255, 224, 138]], [11, [255, 107, 107]]];   // mph: colour
+// mph: colour. Calm is a muted slate blue, then teal, green, yellow and red, so 1, 2 and 4 mph
+// look different (they used to be nearly the same teal-green).
+const WIND_COLORS = [[0, [125, 150, 190]], [1, [125, 150, 190]], [2.5, [70, 196, 205]], [4.5, [110, 214, 120]], [7, [255, 224, 138]], [11, [255, 107, 107]]];
+const ARROW_OPACITY = 0.8;   // arrows are a little see-through
 const MAP_PAD = 48;          // map units of room around the course, for the labels
 const COURSE_SPACING = 20;   // map units between points sampled along the course
 const LABEL_RANK = { ring: 0, home: 1, buoy: 2 };   // which names win when they'd overlap: course ends, boathouse, buoys, then places
@@ -1201,7 +1210,7 @@ function drawWindMap(host, map, w, withLabels) {
     const box = t.getBoundingClientRect();
     if (placed.some(o => hits(box, o)) || buoyBoxes.some(o => hits(box, o))) t.remove(); else placed.push(box);
   }
-  startWindArrows(host, canvas, field, { vx, vy, unit, W, H });
+  return startWindArrows(host, canvas, field, { vx, vy, unit, W, H });
 }
 
 // ---- Moving arrows ----
@@ -1215,17 +1224,23 @@ function startWindArrows(host, canvas, field, view) {
   canvas.width = Math.round(view.W * dpr);
   canvas.height = Math.round(view.H * dpr);
   const ctx = canvas.getContext("2d");
-  const course = field.course;
+  let course = field.course;
+  // The wind at an arrow's place along the course (pos = course point index plus a fraction).
+  const sample = arrow => {
+    const i = Math.floor(arrow.pos), f = arrow.pos - i, a = course[i], b = course[i + 1];
+    arrow.v = [a.v[0] + (b.v[0] - a.v[0]) * f, a.v[1] + (b.v[1] - a.v[1]) * f];
+    arrow.mph = Math.hypot(arrow.v[0], arrow.v[1]);
+    arrow.color = windColor(arrow.mph);
+  };
   // Each arrow keeps to its own stretch of the course (one per course point), so they
   // stay evenly spread instead of clumping; where in that stretch it starts is random.
   const spawn = arrow => {
-    const pos = Math.min(arrow.slot + Math.random(), course.length - 1.001), i = Math.floor(pos), f = pos - i;
+    arrow.pos = Math.min(arrow.slot + Math.random(), course.length - 1.001);
+    const i = Math.floor(arrow.pos), f = arrow.pos - i;
     const a = course[i], b = course[i + 1], mix = (p, q) => p + (q - p) * f;
-    const v = [mix(a.v[0], b.v[0]), mix(a.v[1], b.v[1])];
+    sample(arrow);
+    const v = arrow.v;
     const dx = b.x - a.x, dy = b.y - a.y, len = Math.hypot(dx, dy) || 1, side = (Math.random() * 2 - 1) * ARROW_JITTER;
-    arrow.v = v;
-    arrow.mph = Math.hypot(v[0], v[1]);
-    arrow.color = windColor(Math.round(arrow.mph));
     arrow.life = ARROW_LIFE_S[0] + Math.random() * (ARROW_LIFE_S[1] - ARROW_LIFE_S[0]);
     // Start upwind of the spot, by half the distance it will travel, so it passes over
     // the spot half-way through its life and drifts further before it respawns.
@@ -1244,11 +1259,14 @@ function startWindArrows(host, canvas, field, view) {
     a.age = Math.random() * a.life;
     return a;
   });
-  const anim = { host, canvas, ctx, arrows, spawn, dpr, view };
+  // New wind (the replay): arrows already on the map turn and change speed where they are.
+  const setField = next => { course = next.course; for (const a of arrows) sample(a); };
+  const anim = { host, canvas, ctx, arrows, spawn, setField, dpr, view };
   host._windArrows = anim;   // for tests
   windAnimations.add(anim);
   drawWindArrows(anim, 0);
   runWindAnimation();
+  return anim;
 }
 
 function drawWindArrows(anim, dt) {
@@ -1269,7 +1287,7 @@ function drawWindArrows(anim, dt) {
     a.y += a.v[1] * step;
     // Fade in over the first 15% of its life, out over the last 30%.
     const t = a.age / a.life;
-    ctx.globalAlpha = Math.max(0, Math.min(1, t / 0.15, (1 - t) / 0.3));
+    ctx.globalAlpha = ARROW_OPACITY * Math.max(0, Math.min(1, t / 0.15, (1 - t) / 0.3));
     const mph = a.mph || 0.001, dx = a.v[0] / mph, dy = a.v[1] / mph, half = arrowHalfLength(a.mph);
     const head = Math.min(headMax, half * 0.9);   // a short stub gets a small head, not all head
     const x2 = a.x + dx * half, y2 = a.y + dy * half;
@@ -1297,7 +1315,10 @@ function runWindAnimation() {
     const dt = (now - windLastTick) / 1000;
     if (dt >= 1 / ARROW_FPS - 0.004) {
       windLastTick = now;
-      for (const anim of windAnimations) drawWindArrows(anim, Math.min(dt, 0.25));
+      for (const anim of windAnimations) {
+        if (anim.replay) stepReplay(anim, Math.min(dt, 0.25));
+        drawWindArrows(anim, Math.min(dt, 0.25));
+      }
     }
     windFrame = requestAnimationFrame(step);
   };
@@ -1321,26 +1342,62 @@ function renderWind(now) {
   const key = [wx.run, day.month, day.day, sameDay(atMinutes(day, 0), now), host.clientWidth, host.clientHeight].join(" ");
   if (key === windDrawn) { runWindAnimation(); return; }
   windDrawn = key;
-  const rows = WIND_ROW_TIMES.map(minutes => {
-    const time = atMinutes(day, minutes), w = windAtTime(wx.wind, time);
+  const rows = WIND_ROWS.map(spec => {
+    const replay = spec.from !== undefined;
+    const time = atMinutes(day, replay ? spec.from : spec.at), w = windAtTime(wx.wind, time);
+    const info = el("div", "wind-info"), mapBox = el("div", "wind-map"), row = el("div", "wind-row" + (replay ? " replay" : ""));
     const title = el("div", "wind-hour", hourTime(time));
-    if (!sameDay(time, now)) title.append(el("small", "", "tomorrow"));
-    const info = el("div", "wind-info"), mapBox = el("div", "wind-map"), row = el("div", "wind-row");
-    info.append(title);
-    if (w) {
-      const c = courseWind(map, w);
-      const speed = el("div", "wind-speed", c.low === c.high ? String(c.high) : `${c.low}–${c.high}`);
-      speed.style.color = windColor(c.high);
-      speed.append(el("small", "", " mph"));
-      info.append(speed, el("div", "wind-detail", `from ${c.from} · gusts ${c.gust}`));
-    } else {
-      info.append(el("div", "wind-detail", "No forecast yet"));
+    const sub = [replay ? `\u25B6 ${clockTime(time)}\u2013${clockTime(atMinutes(day, spec.to))}` : "", sameDay(time, now) ? "" : "tomorrow"].filter(Boolean).join(" ");
+    if (sub) title.append(el("small", "", sub));
+    const speed = el("div", "wind-speed"), detail = el("div", "wind-detail");
+    info.append(title, speed, detail);
+    if (replay) {
+      const bar = el("div", "replay-bar"), fill = el("i");
+      bar.append(fill);
+      info.append(bar);
     }
+    if (w) showCourseWind(map, w, speed, detail); else detail.textContent = "No forecast yet";
     row.append(info, mapBox);
-    return { row, mapBox, w };
+    return { row, mapBox, w, replay, spec, title, speed, detail, time };
   });
   host.replaceChildren(...rows.map(r => r.row));
-  rows.forEach((r, i) => { if (r.w) drawWindMap(r.mapBox, map, r.w, i === 0); });
+  rows.forEach((r, i) => {
+    if (!r.w) return;
+    const anim = drawWindMap(r.mapBox, map, r.w, i === 0);
+    if (anim && r.replay) {
+      anim.replay = { t: 0, sinceUpdate: 0, list: wx.wind, map, from: r.time, to: atMinutes(day, r.spec.to),
+        title: r.title.firstChild, speed: r.speed, detail: r.detail, fill: r.row.querySelector(".replay-bar i") };
+    }
+  });
+}
+
+// The range of wind along the course, its colour, direction and gusts, in a row's info panel.
+function showCourseWind(map, w, speedEl, detailEl) {
+  const c = courseWind(map, w);
+  speedEl.textContent = c.low === c.high ? String(c.high) : `${c.low}\u2013${c.high}`;
+  speedEl.style.color = windColor(c.high);
+  speedEl.append(el("small", "", " mph"));
+  detailEl.textContent = `from ${c.from} \u00b7 gusts ${c.gust}`;
+}
+
+// Advance the replay row: 6:30 -> 9:00 over REPLAY_SECONDS, hold, start over. Every
+// REPLAY_UPDATE_S it blends the wind for that moment and updates the arrows and numbers.
+function stepReplay(anim, dt) {
+  const r = anim.replay, cycle = REPLAY_SECONDS + REPLAY_HOLD_SECONDS;
+  r.t = (r.t + dt) % cycle;
+  r.sinceUpdate += dt;
+  if (r.sinceUpdate < REPLAY_UPDATE_S) return;
+  r.sinceUpdate = 0;
+  const progress = Math.min(1, r.t / REPLAY_SECONDS);
+  const time = Math.round((r.from + (r.to - r.from) * progress) / 60000) * 60000;   // to the minute
+  r.fill.style.width = (progress * 100).toFixed(1) + "%";
+  if (time === r.shown) return;
+  const w = windAtTime(r.list, time);
+  if (!w) return;   // an hour missing from the forecast: keep showing the last wind
+  r.shown = time;
+  r.title.textContent = shortTime(time);
+  anim.setField(windField(r.map, w));
+  showCourseWind(r.map, w, r.speed, r.detail);
 }
 
 // Redraw the maps when their box changes size.

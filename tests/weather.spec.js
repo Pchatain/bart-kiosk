@@ -208,14 +208,12 @@ const morningWind = (i, hour) => {
   return hour <= 7 ? { mph: 8 - 4 * Math.min(Math.max(along, 0), 1), from: 90 } : hour === 8 ? { mph: 3, from: 45 } : { mph: 1.4, from: 0 };
 };
 
-test("wind: a row each for 6:30, 7:30 and 8:30, blended from the hourly forecast", async ({ page }) => {
+test("wind: rows for 7 and 8 AM, and a replay row that starts at 6:30", async ({ page }) => {
   const fiveAm = Date.parse("2026-11-02T13:00:00Z");
-  await openBoard(page, { time: AT["5:30 AM"], query: "?screen=wind", weather: woofFixture(fiveAm, () => 0, morningWind) });
+  await openBoard(page, { time: AT["5:30 AM"], query: "?screen=wind&still", weather: woofFixture(fiveAm, () => 0, morningWind) });
   expect(await page.isVisible("#wind")).toBe(true);
-  // 6:30: 6 and 7 AM are the same (4-8 mph from E). 7:30: half 7 AM (4-8 from E), half 8 AM (3 from NE),
-  // blended as vectors: 3.2-5.2 mph from about 78 degrees (E). 8:30: half 8 AM, half 9 AM (1.4 from N):
-  // 2.1 mph from about 31 degrees (NE). Gusts blend too: (11 + 6) / 2 = 8.5 -> 9, (6 + 4) / 2 = 5.
-  expect(await windRows(page)).toEqual(["6:30 AM 4–8 mph from E · gusts 11", "7:30 AM 3–5 mph from E · gusts 9", "8:30 AM 2 mph from NE · gusts 5"]);
+  expect(await windRows(page)).toEqual(["7 AM 4–8 mph from E · gusts 11", "8 AM 3 mph from NE · gusts 6", "6:30 AM ▶ 6:30–9:00 4–8 mph from E · gusts 11"]);
+  expect(await page.locator(".wind-row.replay .replay-bar").count()).toBe(1);
   // Each row has a map with the water, moving arrows along the waterway, and both ends marked.
   for (const row of await page.locator(".wind-row").all()) {
     expect(await row.locator(".wind-map > svg > path[fill-rule]").count()).toBe(1);
@@ -264,12 +262,13 @@ test("wind: tomorrow's rows after practice; hours the forecast lacks say so", as
   const fiveAm = Date.parse("2026-11-02T13:00:00Z");
   const wx = woofFixture(fiveAm, () => 0, morningWind);
   await openBoard(page, { time: "2026-11-02T17:00:00Z", query: "?screen=wind", weather: wx });   // 9 AM
-  expect((await windRows(page))[0]).toBe("6:30 AM tomorrow 4–8 mph from E · gusts 11");
+  expect((await windRows(page))[0]).toBe("7 AM tomorrow 4–8 mph from E · gusts 11");
+  expect((await windRows(page))[2]).toMatch(/^6:30 AM ▶ 6:30–9:00 tomorrow /);
   expect(await page.locator(".wind-hour small").first().evaluate(e => getComputedStyle(e).display)).toBe("block");   // own line
-  const partial = { ...wx, wind: wx.wind.filter(w => new Date(w.time * 1000).getUTCHours() !== 16) };   // no 8 AM: 7:30 and 8:30 can't be blended
-  await openBoard(page, { time: AT["5:30 AM"], query: "?screen=wind", weather: partial });
-  expect(await windRows(page)).toEqual(["6:30 AM 4–8 mph from E · gusts 11", "7:30 AM No forecast yet", "8:30 AM No forecast yet"]);
-  expect(await page.locator(".wind-map canvas").count()).toBe(1);
+  const partial = { ...wx, wind: wx.wind.filter(w => new Date(w.time * 1000).getUTCHours() !== 16) };   // no 8 AM
+  await openBoard(page, { time: AT["5:30 AM"], query: "?screen=wind&still", weather: partial });
+  expect(await windRows(page)).toEqual(["7 AM 4–8 mph from E · gusts 11", "8 AM No forecast yet", "6:30 AM ▶ 6:30–9:00 4–8 mph from E · gusts 11"]);
+  expect(await page.locator(".wind-map canvas").count()).toBe(2);
 });
 
 test("wind: forecast unavailable", async ({ page }) => {
@@ -401,4 +400,53 @@ test("wind: each arrow's length follows the wind at its own spot (short when cal
   const [calm, windy] = r.map;
   expect(windy.mph / calm.mph).toBeGreaterThan(1.8);   // the same time block has both...
   expect(windy.half / calm.half).toBeGreaterThan(1.7);  // ...and their lengths differ to match
+});
+
+test("wind replay: plays 6:30 to 9:00 in 15 s with blended wind, holds on 9:00, then starts over", async ({ page }) => {
+  const fiveAm = Date.parse("2026-11-02T13:00:00Z");
+  await page.clock.install({ time: new Date(AT["5:30 AM"]) });
+  await openBoard(page, { time: null, query: "?screen=wind", weather: woofFixture(fiveAm, () => 0, morningWind) });
+  const replay = () => page.evaluate(() => {
+    const row = document.querySelector(".wind-row.replay"), anim = row.querySelector(".wind-map")._windArrows;
+    return { text: row.querySelector(".wind-info").innerText.replace(/\s+/g, " ").trim(), t: anim.replay.t, bar: parseFloat(row.querySelector(".replay-bar i").style.width) };
+  });
+  // Set the replay to an exact moment (6:30 + seconds / 15 x 150 minutes) and let it update once.
+  const goTo = seconds => page.evaluate(s => {
+    const anim = document.querySelector(".wind-row.replay .wind-map")._windArrows;
+    anim.replay.t = s; anim.replay.sinceUpdate = 1; stepReplay(anim, 0);
+  }, seconds).then(replay);
+  // It advances on its own: about 10 forecast minutes a second.
+  let r0;
+  const t0 = (await replay()).t;
+  await page.clock.runFor(3000);
+  r0 = await replay();
+  expect(r0.t - t0).toBeCloseTo(3, 0);
+  expect(r0.text).toMatch(/^6:[4-5]\d AM|^7:0\d AM/);
+  // 7:30 is half 7 AM (4-8 mph from E) and half 8 AM (3 mph from NE), blended as vectors:
+  // 3.2-5.2 mph from about 78 degrees (E); gusts (11 + 6) / 2 = 8.5 -> 9.
+  let r = await goTo(6);
+  expect(r.text).toBe("7:30 AM ▶ 6:30–9:00 3–5 mph from E · gusts 9");
+  expect(r.bar).toBeCloseTo(40, 0);
+  // 8:30: half 8 AM and half 9 AM (1.4 mph from N): 2.1 mph from about 31 degrees (NE); gusts 5.
+  r = await goTo(12);
+  expect(r.text).toBe("8:30 AM ▶ 6:30–9:00 2 mph from NE · gusts 5");
+  r = await goTo(15.2);
+  expect(r.text).toMatch(/^9:00 AM .* 1 mph from N /);
+  expect(r.bar).toBe(100);
+  await page.clock.runFor(1000);   // still holding on 9:00 (until 17 s)
+  expect((await replay()).text).toMatch(/^9:00 AM/);
+  await page.clock.runFor(1500);   // and starting over
+  r = await replay();
+  expect(r.text).toMatch(/^6:3\d AM/);
+  expect(r.bar).toBeLessThan(10);
+});
+
+test("wind: arrows are 80% opaque, and calm, light and moderate winds get different colours", async ({ page }) => {
+  await openBoard(page, { time: AT["5:30 AM"], query: "?still" });
+  const r = await page.evaluate(() => ({ opacity: ARROW_OPACITY, colors: [1, 2.5, 4.5, 7].map(windColor) }));
+  expect(r.opacity).toBe(0.8);
+  expect(new Set(r.colors).size).toBe(4);
+  const rgb = c => c.match(/\d+/g).map(Number), far = (a, b) => Math.hypot(...rgb(a).map((v, i) => v - rgb(b)[i]));
+  expect(far(r.colors[0], r.colors[1])).toBeGreaterThan(60);   // 1 vs 2.5 mph: clearly different
+  expect(far(r.colors[1], r.colors[2])).toBeGreaterThan(60);   // 2.5 vs 4.5 mph
 });
