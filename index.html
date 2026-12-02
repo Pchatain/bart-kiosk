@@ -1071,6 +1071,11 @@ const MAP_PAD = 48;          // map units of room around the course, for the lab
 const COURSE_SPACING = 20;   // map units between points sampled along the course
 const LABEL_RANK = { ring: 0, home: 1, buoy: 2 };   // which names win when they'd overlap: course ends, boathouse, buoys, then places
 const ARROWS_PER_POINT = 1;  // moving arrows per course point
+// Half an arrow's length in map units: close to proportional to the wind at its spot, with
+// only a small floor, so calm stretches show short stubs and windy ones long arrows
+// (on the Fire HD 8: about 5 px long at 1 mph, 32 px at 9 mph).
+const arrowHalfLength = mph => 1.5 + 3.8 * mph;
+
 // How fast an arrow drifts, in map units per second (the course is ~1100 units long). Grows
 // faster than the wind does, so windy stretches visibly race and calm ones barely creep:
 // 2 mph -> 2, 5 mph -> 9, 9 mph -> 25, 12 mph -> 42.
@@ -1255,7 +1260,7 @@ function drawWindArrows(anim, dt) {
   ctx.lineCap = "round";
   ctx.lineJoin = "round";
   ctx.lineWidth = 1.9 * view.unit;
-  const head = 4.2 * view.unit;
+  const headMax = 4.2 * view.unit;
   for (const a of arrows) {
     a.age += dt;
     if (a.age >= a.life) spawn(a);
@@ -1265,7 +1270,8 @@ function drawWindArrows(anim, dt) {
     // Fade in over the first 15% of its life, out over the last 30%.
     const t = a.age / a.life;
     ctx.globalAlpha = Math.max(0, Math.min(1, t / 0.15, (1 - t) / 0.3));
-    const mph = a.mph || 0.001, dx = a.v[0] / mph, dy = a.v[1] / mph, half = (3 + mph * 1.1) * 3;
+    const mph = a.mph || 0.001, dx = a.v[0] / mph, dy = a.v[1] / mph, half = arrowHalfLength(a.mph);
+    const head = Math.min(headMax, half * 0.9);   // a short stub gets a small head, not all head
     const x2 = a.x + dx * half, y2 = a.y + dy * half;
     ctx.strokeStyle = a.color;
     ctx.beginPath();

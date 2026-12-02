@@ -389,3 +389,16 @@ test("wind: windy arrows move much faster than calm ones, and start upwind of th
   expect(avg(windy) / avg(calm)).toBeGreaterThan(1.4);   // more than proportional: windy stretches race
   expect(await page.evaluate(() => [arrowSpeed(2), arrowSpeed(9)])).toEqual([2, 24.75]);
 });
+
+test("wind: each arrow's length follows the wind at its own spot (short when calm, long when windy)", async ({ page }) => {
+  const fiveAm = Date.parse("2026-11-02T13:00:00Z");
+  await openBoard(page, { time: AT["5:30 AM"], query: "?still", weather: woofFixture(fiveAm, () => 0, morningWind) });   // 6:30: 4-8 mph along the course
+  const r = await page.evaluate(() => ({
+    one: arrowHalfLength(1), nine: arrowHalfLength(9),
+    map: (() => { const a = document.querySelector(".wind-map")._windArrows.arrows; const s = [...a].sort((p, q) => p.mph - q.mph); return [s[0], s[s.length - 1]].map(x => ({ mph: x.mph, half: arrowHalfLength(x.mph) })); })()
+  }));
+  expect(r.nine / r.one).toBeGreaterThan(6);   // close to proportional: a 1 mph arrow is a short stub
+  const [calm, windy] = r.map;
+  expect(windy.mph / calm.mph).toBeGreaterThan(1.8);   // the same time block has both...
+  expect(windy.half / calm.half).toBeGreaterThan(1.7);  // ...and their lengths differ to match
+});
