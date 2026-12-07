@@ -422,7 +422,7 @@
       </span>
     </div>
     <!-- Increase the version number in every pull request; a GitHub check fails if it isn't. -->
-    <div class="right"><span id="status">Updating&hellip;</span><span id="version">v13</span></div>
+    <div class="right"><span id="status">Updating&hellip;</span><span id="version">v13.1</span></div>
   </footer>
 
 <script>
@@ -468,8 +468,8 @@ const MANUAL_SWITCH_MS = 5 * 60 * 1000;                      // a tap on the ico
 // The wind maps: 7 AM and 8 AM, then a replay that plays the wind from 6:30 to 9:00.
 // The forecast is hourly (5-10 AM); times in between are blended from the hours either side.
 const WIND_ROWS = [{ at: 7 * 60 }, { at: 8 * 60 }, { from: 6 * 60 + 30, to: 9 * 60 }];
-const REPLAY_SECONDS = 15;       // 6:30 -> 9:00 in 15 s: about 10 forecast minutes a second
-const REPLAY_HOLD_SECONDS = 2;   // pause on 9:00 before starting over
+const REPLAY_SECONDS = 10;         // 6:30 -> 9:00 in 10 s: 15 forecast minutes a second
+const REPLAY_HOLD_SECONDS = 1.5;   // pause on 9:00 before starting over
 const REPLAY_UPDATE_S = 0.1;     // how often the replay recomputes the wind
 const WEATHER_EVERY_MS = 15 * 60 * 1000;
 const TIDES_EVERY_MS = 3 * 60 * 60 * 1000;
@@ -1089,7 +1089,11 @@ const arrowHalfLength = mph => 1.5 + 3.8 * mph;
 // faster than the wind does, so windy stretches visibly race and calm ones barely creep:
 // 2 mph -> 2, 5 mph -> 9, 9 mph -> 25, 12 mph -> 42.
 const arrowSpeed = mph => 0.5 * mph + 0.25 * mph * mph;
-const ARROW_LIFE_S = [2.2, 3.4];   // seconds an arrow lives before it fades and respawns
+// How arrows live: seconds before respawning, and the share of that life spent fading in and out.
+const ARROW_LIFE = { seconds: [2.2, 3.4], fadeIn: 0.15, fadeOut: 0.3 };
+// The replay row's arrows live longer and fade quickly, so they stay on the map while the
+// wind under them changes (you see them turn, stretch and change colour) and are rarely gone.
+const REPLAY_ARROW_LIFE = { seconds: [4, 6], fadeIn: 0.06, fadeOut: 0.1 };
 const ARROW_JITTER = 9;      // map units an arrow may start to either side of the course line
 const ARROW_FPS = 30;        // enough for slow drift, and kinder to the tablet than 60
 // "?still" in the address draws the arrows once without moving them (used by tests that
@@ -1160,7 +1164,7 @@ function courseWind(map, w) {
   return { low: Math.round(Math.min(...speeds)), high: Math.round(Math.max(...speeds)), gust: Math.max(...w.gustMph.slice(first)), from: COMPASS[Math.round(from / 45) % 8] };
 }
 
-function drawWindMap(host, map, w, withLabels) {
+function drawWindMap(host, map, w, withLabels, life) {
   const W = host.clientWidth, H = host.clientHeight;
   if (!W || !H) return;
   // Fit the course (plus room for labels) in the box; any spare room shows more of the map.
@@ -1210,7 +1214,7 @@ function drawWindMap(host, map, w, withLabels) {
     const box = t.getBoundingClientRect();
     if (placed.some(o => hits(box, o)) || buoyBoxes.some(o => hits(box, o))) t.remove(); else placed.push(box);
   }
-  return startWindArrows(host, canvas, field, { vx, vy, unit, W, H });
+  return startWindArrows(host, canvas, field, { vx, vy, unit, W, H }, life);
 }
 
 // ---- Moving arrows ----
@@ -1219,7 +1223,8 @@ function drawWindMap(host, map, w, withLabels) {
 const windAnimations = new Set();
 let windFrame = 0, windLastTick = 0;
 
-function startWindArrows(host, canvas, field, view) {
+function startWindArrows(host, canvas, field, view, life = ARROW_LIFE) {
+  const anim = { life };
   const dpr = window.devicePixelRatio || 1;
   canvas.width = Math.round(view.W * dpr);
   canvas.height = Math.round(view.H * dpr);
@@ -1241,7 +1246,8 @@ function startWindArrows(host, canvas, field, view) {
     sample(arrow);
     const v = arrow.v;
     const dx = b.x - a.x, dy = b.y - a.y, len = Math.hypot(dx, dy) || 1, side = (Math.random() * 2 - 1) * ARROW_JITTER;
-    arrow.life = ARROW_LIFE_S[0] + Math.random() * (ARROW_LIFE_S[1] - ARROW_LIFE_S[0]);
+    const [shortest, longest] = anim.life.seconds;
+    arrow.life = shortest + Math.random() * (longest - shortest);
     // Start upwind of the spot, by half the distance it will travel, so it passes over
     // the spot half-way through its life and drifts further before it respawns.
     const back = arrowSpeed(arrow.mph) * arrow.life / 2 / (arrow.mph || 1);
@@ -1261,7 +1267,7 @@ function startWindArrows(host, canvas, field, view) {
   });
   // New wind (the replay): arrows already on the map turn and change speed where they are.
   const setField = next => { course = next.course; for (const a of arrows) sample(a); };
-  const anim = { host, canvas, ctx, arrows, spawn, setField, dpr, view };
+  Object.assign(anim, { host, canvas, ctx, arrows, spawn, setField, dpr, view });
   host._windArrows = anim;   // for tests
   windAnimations.add(anim);
   drawWindArrows(anim, 0);
@@ -1285,9 +1291,9 @@ function drawWindArrows(anim, dt) {
     const step = arrowSpeed(a.mph) * dt / (a.mph || 1);
     a.x += a.v[0] * step;
     a.y += a.v[1] * step;
-    // Fade in over the first 15% of its life, out over the last 30%.
+    // Fade in and out over the first and last parts of its life (ARROW_LIFE / REPLAY_ARROW_LIFE).
     const t = a.age / a.life;
-    ctx.globalAlpha = ARROW_OPACITY * Math.max(0, Math.min(1, t / 0.15, (1 - t) / 0.3));
+    ctx.globalAlpha = ARROW_OPACITY * Math.max(0, Math.min(1, t / anim.life.fadeIn, (1 - t) / anim.life.fadeOut));
     const mph = a.mph || 0.001, dx = a.v[0] / mph, dy = a.v[1] / mph, half = arrowHalfLength(a.mph);
     const head = Math.min(headMax, half * 0.9);   // a short stub gets a small head, not all head
     const x2 = a.x + dx * half, y2 = a.y + dy * half;
@@ -1363,7 +1369,7 @@ function renderWind(now) {
   host.replaceChildren(...rows.map(r => r.row));
   rows.forEach((r, i) => {
     if (!r.w) return;
-    const anim = drawWindMap(r.mapBox, map, r.w, i === 0);
+    const anim = drawWindMap(r.mapBox, map, r.w, i === 0, r.replay ? REPLAY_ARROW_LIFE : ARROW_LIFE);
     if (anim && r.replay) {
       anim.replay = { t: 0, sinceUpdate: 0, list: wx.wind, map, from: r.time, to: atMinutes(day, r.spec.to),
         title: r.title.firstChild, speed: r.speed, detail: r.detail, fill: r.row.querySelector(".replay-bar i") };
