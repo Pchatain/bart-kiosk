@@ -402,7 +402,7 @@ test("wind: each arrow's length follows the wind at its own spot (short when cal
   expect(windy.half / calm.half).toBeGreaterThan(1.7);  // ...and their lengths differ to match
 });
 
-test("wind replay: plays 6:30 to 9:00 in 15 s with blended wind, holds on 9:00, then starts over", async ({ page }) => {
+test("wind replay: plays 6:30 to 9:00 in 10 s with blended wind, holds on 9:00, then starts over", async ({ page }) => {
   const fiveAm = Date.parse("2026-11-02T13:00:00Z");
   await page.clock.install({ time: new Date(AT["5:30 AM"]) });
   await openBoard(page, { time: null, query: "?screen=wind", weather: woofFixture(fiveAm, () => 0, morningWind) });
@@ -421,21 +421,21 @@ test("wind replay: plays 6:30 to 9:00 in 15 s with blended wind, holds on 9:00, 
   await page.clock.runFor(3000);
   r0 = await replay();
   expect(r0.t - t0).toBeCloseTo(3, 0);
-  expect(r0.text).toMatch(/^6:[4-5]\d AM|^7:0\d AM/);
+  expect(r0.text).toMatch(/^7:[0-2]\d AM/);   // 3 s in: about 7:15 (15 forecast minutes a second)
   // 7:30 is half 7 AM (4-8 mph from E) and half 8 AM (3 mph from NE), blended as vectors:
   // 3.2-5.2 mph from about 78 degrees (E); gusts (11 + 6) / 2 = 8.5 -> 9.
-  let r = await goTo(6);
+  let r = await goTo(4);
   expect(r.text).toBe("7:30 AM ▶ 6:30–9:00 3–5 mph from E · gusts 9");
   expect(r.bar).toBeCloseTo(40, 0);
   // 8:30: half 8 AM and half 9 AM (1.4 mph from N): 2.1 mph from about 31 degrees (NE); gusts 5.
-  r = await goTo(12);
+  r = await goTo(8);
   expect(r.text).toBe("8:30 AM ▶ 6:30–9:00 2 mph from NE · gusts 5");
-  r = await goTo(15.2);
+  r = await goTo(10.2);
   expect(r.text).toMatch(/^9:00 AM .* 1 mph from N /);
   expect(r.bar).toBe(100);
-  await page.clock.runFor(1000);   // still holding on 9:00 (until 17 s)
+  await page.clock.runFor(1000);   // still holding on 9:00 (until 11.5 s)
   expect((await replay()).text).toMatch(/^9:00 AM/);
-  await page.clock.runFor(1500);   // and starting over
+  await page.clock.runFor(800);    // and starting over
   r = await replay();
   expect(r.text).toMatch(/^6:3\d AM/);
   expect(r.bar).toBeLessThan(10);
@@ -449,4 +449,21 @@ test("wind: arrows are 80% opaque, and calm, light and moderate winds get differ
   const rgb = c => c.match(/\d+/g).map(Number), far = (a, b) => Math.hypot(...rgb(a).map((v, i) => v - rgb(b)[i]));
   expect(far(r.colors[0], r.colors[1])).toBeGreaterThan(60);   // 1 vs 2.5 mph: clearly different
   expect(far(r.colors[1], r.colors[2])).toBeGreaterThan(60);   // 2.5 vs 4.5 mph
+});
+
+test("wind replay: its arrows are rarely faded out, so the changing wind stays visible", async ({ page }) => {
+  await openBoard(page, { time: AT["5:30 AM"] });
+  await page.waitForTimeout(1000);
+  const faint = await page.evaluate(async () => {
+    const maps = [...document.querySelectorAll(".wind-map")].map(m => m._windArrows), share = maps.map(() => 0);
+    for (let k = 0; k < 30; k++) {
+      maps.forEach((a, i) => {
+        share[i] += a.arrows.filter(x => { const t = x.age / x.life; return Math.min(1, t / a.life.fadeIn, (1 - t) / a.life.fadeOut) < 0.5; }).length / a.arrows.length / 30;
+      });
+      await new Promise(r => setTimeout(r, 100));
+    }
+    return share;
+  });
+  expect(faint[2]).toBeLessThan(0.12);   // replay: under 12% of its arrows less than half visible...
+  expect(faint[0]).toBeGreaterThan(0.15);   // ...against over 15% on the fixed rows
 });
